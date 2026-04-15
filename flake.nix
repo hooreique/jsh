@@ -19,6 +19,7 @@
 
           meta = {
             description = "Small Rust reverse tunnel CLI";
+            license = pkgs.lib.licenses.mit;
             mainProgram = "jsh";
             platforms = pkgs.lib.platforms.linux ++ pkgs.lib.platforms.darwin;
           };
