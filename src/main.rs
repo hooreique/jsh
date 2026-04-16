@@ -61,6 +61,8 @@ mod tests {
             "WARN",
             "--port",
             "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             auth.path().to_str().unwrap(),
         ]);
@@ -69,6 +71,7 @@ mod tests {
             cli::Command::Listen(config) => {
                 assert_eq!(cli.log_level, cli::LogLevel::Warn);
                 assert_eq!(config.port, 23670);
+                assert_eq!(config.gate_ipv4, std::net::Ipv4Addr::LOCALHOST);
                 assert_eq!(config.auth, auth.path());
             }
             _ => panic!("expected listen command"),

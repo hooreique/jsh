@@ -25,7 +25,8 @@ It does four things:
 
 - The only supported key format is `P-256 EC PEM`.
 - The server stores the public key. The client stores the private key.
-- The server gate port binds only to `127.0.0.1`.
+- The server gate port binds only to the explicit `--gate-ipv4` address.
+- `--gate-ipv4 0.0.0.0` exposes the gate port on all IPv4 interfaces.
 - One `reverse-tunnel` session connects one `gate-port` to one `local-port`.
 - The server supports one authorized client key and one control session at a time.
 - Port forwarding always targets `127.0.0.1:local-port` on the client.
@@ -59,10 +60,14 @@ openssl genpkey -algorithm EC -pkeyopt ec_paramgen_curve:P-256 \
 Start the server:
 
 ```bash
-jsh listen --port 23670 --auth ~/.config/jsh/authorized-key.pem
+jsh listen \
+  --port 23670 \
+  --gate-ipv4 127.0.0.1 \
+  --auth ~/.config/jsh/authorized-key.pem
 ```
 
 - `--port`: control port that accepts the reverse-tunnel session
+- `--gate-ipv4`: IPv4 address to bind the server-side gate listener; use `0.0.0.0` for all IPv4 interfaces
 - `--auth`: authorized client public key in PEM format
 - `--log-level`: one of `ERROR`, `WARN`, `INFO`, `DEBUG`; default is `INFO`
 
@@ -118,7 +123,9 @@ On the server machine:
 echo hello | nc 127.0.0.1 18080
 ```
 
-The string `hello` should arrive at the client's `nc` process.
+The string `hello` should arrive at the client's `nc` process. This quick check assumes the
+server was started with `--gate-ipv4 127.0.0.1`. If the server was started with another
+gate IPv4 address, connect to that address instead.
 
 ## Input Validation
 
@@ -126,6 +133,7 @@ The string `hello` should arrive at the client's `nc` process.
 
 - `--host-fqdn` accepts only fully qualified domain names such as `jsh.example.com`.
 - `--host-ipv4` accepts only IPv4 addresses.
+- `--gate-ipv4` accepts only literal IPv4 addresses that can be bound on the server; `0.0.0.0` means all IPv4 interfaces.
 - `--port`, `--host-port`, `--gate-port`, and `--local-port` accept only `1..=65535`.
 - `--auth` and `--id` must point to existing, readable key files.
 - Missing or invalid key arguments include key-generation guidance in the error message.

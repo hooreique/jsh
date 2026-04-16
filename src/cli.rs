@@ -1,7 +1,8 @@
 //! Spec:
 //! - The CLI intentionally mirrors the user-facing contract from the project request and does not
 //!   expose optional protocol knobs.
-//! - `listen` requires a TCP port and one authorized public key path.
+//! - `listen` requires a TCP port, one gate IPv4 bind address, and one authorized public
+//!   key path.
 //! - `reverse-tunnel` requires the remote host/port, one private key path, a server-side gate
 //!   port, and a client-side local port.
 //! - Argument meaning is implemented in [`crate::server`] and [`crate::client`].
@@ -155,10 +156,18 @@ pub struct ListenConfig {
     pub port: u16,
     #[arg(
         long,
+        value_name = "IPV4",
+        value_parser = parse_gate_ipv4,
+        display_order = 2,
+        help = "Bind the server-side gate listener to this IPv4 address; use 0.0.0.0 for all IPv4 interfaces"
+    )]
+    pub gate_ipv4: Ipv4Addr,
+    #[arg(
+        long,
         value_name = "PATH",
         value_hint = ValueHint::FilePath,
         value_parser = parse_key_path,
-        display_order = 2,
+        display_order = 3,
         help = "Accept only this authorized client public key in PEM format"
     )]
     pub auth: PathBuf,
@@ -351,6 +360,29 @@ fn parse_host_ipv4(value: &str) -> Result<Ipv4Addr, String> {
     }
 }
 
+fn parse_gate_ipv4(value: &str) -> Result<Ipv4Addr, String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return Err(
+            "expected an IPv4 bind address like `127.0.0.1`, `0.0.0.0`, or `192.168.0.24`"
+                .to_string(),
+        );
+    }
+    if trimmed != value {
+        return Err("leading or trailing whitespace is not allowed in IP addresses".to_string());
+    }
+
+    match trimmed.parse::<IpAddr>() {
+        Ok(IpAddr::V4(ipv4)) => Ok(ipv4),
+        Ok(IpAddr::V6(_)) => Err(format!(
+            "expected an IPv4 bind address; `{value}` is IPv6 and is not accepted by `--gate-ipv4`"
+        )),
+        Err(_) => Err(format!(
+            "expected an IPv4 bind address; `{value}` looks like a host name, but `--gate-ipv4` accepts only literal IPv4 addresses"
+        )),
+    }
+}
+
 fn parse_host_fqdn(value: &str) -> Result<String, String> {
     let trimmed = value.trim();
     if trimmed.is_empty() {
@@ -498,12 +530,14 @@ mod tests {
             &help,
             &[
                 "--port <PORT>",
+                "--gate-ipv4 <IPV4>",
                 "--auth <PATH>",
                 "Global Options:",
                 "--log-level <LOG_LEVEL>",
             ],
         );
         assert!(help.contains("Listen for the reverse-tunnel control session on this TCP port"));
+        assert!(help.contains("Bind the server-side gate listener to this IPv4 address"));
         assert!(help.contains("Accept only this authorized client public key in PEM format"));
         assert!(help.contains("Global Options:"));
     }
@@ -600,6 +634,32 @@ mod tests {
     }
 
     #[test]
+    fn parses_gate_ipv4_for_listen() {
+        let auth = temp_key_file();
+        for (value, expected) in [
+            ("127.0.0.1", Ipv4Addr::LOCALHOST),
+            ("0.0.0.0", Ipv4Addr::UNSPECIFIED),
+            ("192.168.0.24", Ipv4Addr::new(192, 168, 0, 24)),
+        ] {
+            let cli = Cli::parse_from([
+                "jsh",
+                "listen",
+                "--port",
+                "23670",
+                "--gate-ipv4",
+                value,
+                "--auth",
+                auth.path().to_str().unwrap(),
+            ]);
+
+            match cli.command {
+                Command::Listen(config) => assert_eq!(config.gate_ipv4, expected),
+                _ => panic!("expected listen command"),
+            }
+        }
+    }
+
+    #[test]
     fn default_log_level_is_info() {
         let auth = temp_key_file();
         let cli = Cli::parse_from([
@@ -607,6 +667,8 @@ mod tests {
             "listen",
             "--port",
             "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             auth.path().to_str().unwrap(),
         ]);
@@ -717,6 +779,8 @@ mod tests {
             "listen",
             "--port",
             "0",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             auth.path().to_str().unwrap(),
         ])
@@ -725,6 +789,88 @@ mod tests {
         let rendered = error.to_string();
         assert!(rendered.contains("expected a TCP port in the range 1..=65535"));
         assert!(rendered.contains("`0` asks the OS to choose a port"));
+    }
+
+    #[test]
+    fn missing_gate_ipv4_is_rejected() {
+        let auth = temp_key_file();
+        let error = Cli::try_parse_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--auth",
+            auth.path().to_str().unwrap(),
+        ])
+        .expect_err("clap should reject missing --gate-ipv4");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("the following required arguments were not provided"));
+        assert!(rendered.contains("--gate-ipv4 <IPV4>"));
+    }
+
+    #[test]
+    fn rejects_ipv6_for_gate_ipv4_with_guidance() {
+        let auth = temp_key_file();
+        let error = Cli::try_parse_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--gate-ipv4",
+            "::1",
+            "--auth",
+            auth.path().to_str().unwrap(),
+        ])
+        .expect_err("clap should reject IPv6 literals for --gate-ipv4");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("expected an IPv4 bind address"));
+        assert!(rendered.contains("is IPv6"));
+        assert!(rendered.contains("`--gate-ipv4`"));
+    }
+
+    #[test]
+    fn rejects_host_name_for_gate_ipv4_with_guidance() {
+        let auth = temp_key_file();
+        let error = Cli::try_parse_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--gate-ipv4",
+            "home.example.com",
+            "--auth",
+            auth.path().to_str().unwrap(),
+        ])
+        .expect_err("clap should reject DNS names for --gate-ipv4");
+
+        let rendered = error.to_string();
+        assert!(rendered.contains("expected an IPv4 bind address"));
+        assert!(rendered.contains("looks like a host name"));
+        assert!(rendered.contains("accepts only literal IPv4 addresses"));
+    }
+
+    #[test]
+    fn rejects_whitespace_padded_gate_ipv4() {
+        let auth = temp_key_file();
+        let error = Cli::try_parse_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--gate-ipv4",
+            " 127.0.0.1",
+            "--auth",
+            auth.path().to_str().unwrap(),
+        ])
+        .expect_err("clap should reject whitespace-padded --gate-ipv4 values");
+
+        assert!(
+            error
+                .to_string()
+                .contains("leading or trailing whitespace is not allowed in IP addresses")
+        );
     }
 
     #[test]
@@ -757,6 +903,8 @@ mod tests {
             "listen",
             "--port",
             "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             missing.to_str().unwrap(),
         ])
@@ -775,6 +923,8 @@ mod tests {
             "listen",
             "--port",
             "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             dir.path().to_str().unwrap(),
         ])
@@ -790,8 +940,15 @@ mod tests {
 
     #[test]
     fn missing_auth_includes_key_preparation_guidance() {
-        let error = Cli::try_parse_with_guidance_from(["jsh", "listen", "--port", "23670"])
-            .expect_err("clap should reject missing --auth");
+        let error = Cli::try_parse_with_guidance_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
+        ])
+        .expect_err("clap should reject missing --auth");
 
         let rendered = error.to_string();
         assert!(rendered.contains("the following required arguments were not provided"));
@@ -832,6 +989,8 @@ mod tests {
             "listen",
             "--port",
             "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
             "--auth",
             missing.to_str().unwrap(),
         ])
@@ -844,8 +1003,15 @@ mod tests {
 
     #[test]
     fn guided_parse_errors_end_with_newline() {
-        let error = Cli::try_parse_with_guidance_from(["jsh", "listen", "--port", "23670"])
-            .expect_err("clap should reject missing --auth");
+        let error = Cli::try_parse_with_guidance_from([
+            "jsh",
+            "listen",
+            "--port",
+            "23670",
+            "--gate-ipv4",
+            "127.0.0.1",
+        ])
+        .expect_err("clap should reject missing --auth");
 
         assert!(error.to_string().ends_with('\n'));
     }

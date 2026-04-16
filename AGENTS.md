@@ -45,6 +45,15 @@ Enter the development shell:
 nix develop
 ```
 
+Run the listen server locally:
+
+```bash
+jsh listen \
+  --port 23670 \
+  --gate-ipv4 127.0.0.1 \
+  --auth ~/.config/jsh/authorized-key.pem
+```
+
 Build the package:
 
 ```bash

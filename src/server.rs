@@ -1,9 +1,9 @@
 //! Spec:
-//! - `listen --port P --auth KEY` binds `0.0.0.0:P` for the control connection and accepts one
-//!   authenticated reverse tunnel at a time.
+//! - `listen --port P --gate-ipv4 A --auth KEY` binds `0.0.0.0:P` for the control connection
+//!   and accepts one authenticated reverse tunnel at a time.
 //! - After the main session is authenticated, the client requests one `gate_port`; the server binds
-//!   `127.0.0.1:gate_port` and forwards every incoming TCP connection as an independent encrypted
-//!   stream multiplexed over the control session.
+//!   `A:gate_port` and forwards every incoming TCP connection as an independent encrypted stream
+//!   multiplexed over the control session.
 //! - Each forwarded stream derives fresh AES-GCM material from a fresh server ephemeral key plus
 //!   the client's static public key. Stream data is never sent in plaintext over the control
 //!   channel.
@@ -23,7 +23,7 @@ use crate::{
 use anyhow::{Context, Result, anyhow, bail};
 use log::{debug, error, info, warn};
 use p256::PublicKey;
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::HashMap, net::Ipv4Addr, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -47,6 +47,7 @@ struct PendingStream {
 
 pub async fn run(config: ListenConfig) -> Result<()> {
     let authorized_key = load_authorized_key(&config.auth)?;
+    validate_gate_bind_ipv4(config.gate_ipv4).await?;
     let listener = TcpListener::bind(("0.0.0.0", config.port))
         .await
         .with_context(|| format!("failed to bind control listener on {}", config.port))?;
@@ -58,7 +59,7 @@ pub async fn run(config: ListenConfig) -> Result<()> {
     loop {
         let (stream, remote_addr) = listener.accept().await?;
         debug!("accepted control connection from {remote_addr}");
-        if let Err(error) = handle_control_session(stream, authorized_key).await {
+        if let Err(error) = handle_control_session(stream, authorized_key, config.gate_ipv4).await {
             error!("control session ended with error: {error:#}");
         } else {
             info!("control session ended");
@@ -66,9 +67,24 @@ pub async fn run(config: ListenConfig) -> Result<()> {
     }
 }
 
-async fn handle_control_session(stream: TcpStream, authorized_key: PublicKey) -> Result<()> {
+async fn validate_gate_bind_ipv4(gate_ipv4: Ipv4Addr) -> Result<()> {
+    let probe = TcpListener::bind((gate_ipv4, 0)).await.with_context(|| {
+        format!(
+            "gate IPv4 address {gate_ipv4} is not available for binding on this machine; \
+                 choose one of this host's IPv4 addresses, 127.0.0.1, or 0.0.0.0"
+        )
+    })?;
+    drop(probe);
+    Ok(())
+}
+
+async fn handle_control_session(
+    stream: TcpStream,
+    authorized_key: PublicKey,
+    gate_ipv4: Ipv4Addr,
+) -> Result<()> {
     let (stream, session_id, main_send, mut main_recv, gate_listener) =
-        perform_handshake(stream, authorized_key).await?;
+        perform_handshake(stream, authorized_key, gate_ipv4).await?;
     let (read_half, write_half) = stream.into_split();
     let (outbound_tx, outbound_rx) = mpsc::channel(256);
     let pending_streams = Arc::new(Mutex::new(HashMap::new()));
@@ -106,6 +122,7 @@ async fn handle_control_session(stream: TcpStream, authorized_key: PublicKey) ->
 async fn perform_handshake(
     mut stream: TcpStream,
     authorized_key: PublicKey,
+    gate_ipv4: Ipv4Addr,
 ) -> Result<(
     TcpStream,
     [u8; 16],
@@ -167,11 +184,11 @@ async fn perform_handshake(
         other => bail!("expected TunnelRequest, got {other:?}"),
     };
 
-    let gate_listener = match TcpListener::bind(("127.0.0.1", gate_port)).await {
+    let gate_listener = match TcpListener::bind((gate_ipv4, gate_port)).await {
         Ok(listener) => listener,
         Err(error) => {
             let reject = ControlFrame::TunnelReject {
-                reason: format!("failed to bind 127.0.0.1:{gate_port}: {error}"),
+                reason: format!("failed to bind {gate_ipv4}:{gate_port}: {error}"),
             };
             send_encrypted_control(&mut stream, &mut main_crypters.send, &reject).await?;
             bail!("failed to bind gate listener: {error}");
@@ -180,7 +197,7 @@ async fn perform_handshake(
 
     let ready = ControlFrame::TunnelReady { gate_port };
     send_encrypted_control(&mut stream, &mut main_crypters.send, &ready).await?;
-    info!("control session authenticated; gate listener bound to 127.0.0.1:{gate_port}");
+    info!("control session authenticated; gate listener bound to {gate_ipv4}:{gate_port}");
 
     Ok((
         stream,

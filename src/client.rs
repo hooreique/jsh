@@ -61,7 +61,7 @@ pub async fn run(config: ReverseTunnelConfig) -> Result<()> {
     let (stream, session_id, main_send, mut main_recv) =
         perform_handshake(control_stream, &client_key, config.gate_port).await?;
     info!(
-        "reverse tunnel ready on {}:{} with gate 127.0.0.1:{} -> 127.0.0.1:{}",
+        "reverse tunnel ready via {}:{}; server gate port {} forwards to 127.0.0.1:{}",
         remote_host, config.host_port, config.gate_port, config.local_port
     );
     let (read_half, write_half) = stream.into_split();
@@ -420,6 +420,7 @@ mod tests {
         let echo_task = tokio::spawn(start_echo_server(local_port));
         let server_task = tokio::spawn(server::run(ListenConfig {
             port: control_port,
+            gate_ipv4: std::net::Ipv4Addr::LOCALHOST,
             auth: fixture.public_key_path.clone(),
         }));
 
