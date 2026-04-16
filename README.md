@@ -4,31 +4,15 @@
 
 It is a small Rust CLI for one narrow job: a reverse tunnel that speaks only the protocol defined in this repository. It is not OpenSSH-compatible.
 
-Most users do not need this program.
-
-If you can use `ssh`, use `ssh`.
-
-If `ssh` is unavailable for reasons that are, naturally, impossible to discuss in detail, `jsh` may still be useful.
-
-## Why
-
-`jsh` exists for the awkward environment where you need a reverse tunnel, but OpenSSH is not an option.
-
-It does four things:
-
-- Opens a gate port on the server
-- Connects that gate port to a local TCP service on the client
-- Encrypts traffic end to end between the server and client
-- Multiplexes multiple TCP connections over one control session
-
 ## Constraints
 
 - The only supported key format is `P-256 EC PEM`.
 - The server stores the public key. The client stores the private key.
+- The server control listener binds to `0.0.0.0` on the selected `--port`.
 - The server gate port binds only to the explicit `--gate-ipv4` address.
 - `--gate-ipv4 0.0.0.0` exposes the gate port on all IPv4 interfaces.
 - One `reverse-tunnel` session connects one `gate-port` to one `local-port`.
-- The server supports one authorized client key and one control session at a time.
+- The server supports one authorized client key and one active control session at a time.
 - Port forwarding always targets `127.0.0.1:local-port` on the client.
 
 ## Build
@@ -66,7 +50,7 @@ jsh listen \
   --auth ~/.config/jsh/authorized-key.pem
 ```
 
-- `--port`: control port that accepts the reverse-tunnel session
+- `--port`: control port that accepts the reverse-tunnel session on all IPv4 interfaces
 - `--gate-ipv4`: IPv4 address to bind the server-side gate listener; use `0.0.0.0` for all IPv4 interfaces
 - `--auth`: authorized client public key in PEM format
 - `--log-level`: one of `ERROR`, `WARN`, `INFO`, `DEBUG`; default is `INFO`
